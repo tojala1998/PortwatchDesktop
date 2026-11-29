@@ -271,7 +271,8 @@ public partial class MainWindow : Window
         var selected=(Leaderboard.SelectedItem as ProjectRow)?.HideKey;
         var all=TrackerService.Projects(state,true);
         bool legacy=TrackerService.UseLegacyScoring(TrackerService.Object(state,"tracker"));
-        RaceTrack.SetProjects(all,legacy);RaceHeading.Text=legacy?"THE RACE TO PLAYABLE":"THE RACE TO COMPLETION";
+        var overall=TrackerService.OverallProjects(all,legacy).ToList();
+        RaceTrack.SetProjects(overall,legacy);RaceHeading.Text=legacy?"THE RACE TO PLAYABLE":"THE RACE TO COMPLETION";
         UpdateBrief();
         var projects=TrackerService.Projects(state,settings.ShowWatchlist).Where(p=>!p.CanHide||!settings.HiddenDead.Contains(p.HideKey,StringComparer.OrdinalIgnoreCase)).ToList();
         Leaderboard.ItemsSource=projects;
@@ -279,8 +280,8 @@ public partial class MainWindow : Window
         Candidates.ItemsSource=TrackerService.Candidates(state);
         if(selected is not null)Leaderboard.SelectedItem=projects.FirstOrDefault(p=>p.HideKey==selected);
         if(Leaderboard.SelectedItem is null&&projects.Count>0)Leaderboard.SelectedIndex=0;
-        var leader=all.FirstOrDefault(x=>x.Tracked&&!x.Dead);
-        if(leader is not null){LeaderName.Text=leader.Name;LeaderScore.Text=leader.ScoreText;LeaderMilestone.Text=leader.Stage+"  ·  PortWatch editorial estimate";leadPoints=leader.Score;}
+        var leader=overall.FirstOrDefault();
+        if(leader is not null){LeaderName.Text=leader.Name;LeaderScore.Text=leader.ScoreText;LeaderMilestone.Text=leader.Stage+(leader.KeepScore?"  ·  Offline build, score retained by PortWatch":"  ·  PortWatch editorial estimate");leadPoints=leader.Score;}
         else{LeaderName.Text="Waiting for data";LeaderScore.Text="—%";LeaderMilestone.Text="Awaiting PortWatch data";leadPoints=0;}
         UpdateProgress();
         Summary.Text=$"{all.Count(p=>!p.Dead)} active\n{all.Count(p=>p.Dead)} dead\n\nPortWatch data\n{TrackerService.Stamp(TrackerService.Text(TrackerService.Object(state,"tracker"),"updated"))}";

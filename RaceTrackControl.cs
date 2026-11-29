@@ -26,7 +26,7 @@ public sealed class RaceTrackControl : FrameworkElement
     public void SetProjects(IEnumerable<ProjectRow> rows,bool legacy=false)
     {
         legacyScoring=legacy;
-        projects=rows.Where(x=>x.Tracked&&!x.Dead&&x.Status!="Offline").OrderByDescending(x=>x.Score).Take(8).ToList();
+        projects=rows.OrderByDescending(x=>x.Score).Take(8).ToList();
         InvalidateVisual();
     }
 
@@ -133,7 +133,7 @@ public sealed class RaceTrackControl : FrameworkElement
     {
         base.OnMouseMove(e);var point=e.GetPosition(this);var match=hits.FirstOrDefault(x=>x.Bounds.Contains(point)).Project;
         if(match==hovered)return;hovered=match;Cursor=match is null?Cursors.Arrow:Cursors.Hand;
-        ToolTip=match is null?null:$"{match.Name} · {match.ScoreText} · {match.Stage}\nClick to select project";
+        ToolTip=match is null?null:$"{match.Name} · {match.ScoreText} · {match.Stage}\n{(match.KeepScore?"Offline build, score retained by PortWatch\n":"")}Click to select project";
     }
     protected override void OnMouseLeave(MouseEventArgs e){base.OnMouseLeave(e);hovered=null;Cursor=Cursors.Arrow;ToolTip=null;}
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e){base.OnMouseLeftButtonDown(e);var match=hits.FirstOrDefault(x=>x.Bounds.Contains(e.GetPosition(this))).Project;if(match is not null){ProjectSelected?.Invoke(match);e.Handled=true;}}

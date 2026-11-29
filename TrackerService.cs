@@ -13,12 +13,12 @@ using System.Xml.Linq;
 namespace PortwatchDesktop;
 
 public sealed record QualityTrack(string Label,string Detail,double Percent);
-public sealed record ProjectRow(string Rank, string Name, string ScoreText, string Stage, string CommitTime, string Status, string CommitTitle, string Repo, string Detail, double Score, bool Dead=false, bool Has30Fps=false, bool Complete=false, IReadOnlyList<QualityTrack>? Tracks=null, string ParentBuild="", string Evidence="", string Takedown="", bool CanHide=false, bool Tracked=true)
+public sealed record ProjectRow(string Rank, string Name, string ScoreText, string Stage, string CommitTime, string Status, string CommitTitle, string Repo, string Detail, double Score, bool Dead=false, bool Has30Fps=false, bool Complete=false, IReadOnlyList<QualityTrack>? Tracks=null, string ParentBuild="", string Evidence="", string Takedown="", bool CanHide=false, bool Tracked=true, bool KeepScore=false)
 {
     public string DisplayName=>Dead?Name+" (Dead)":Name;
     public bool IsPrivate=>string.IsNullOrWhiteSpace(Repo);
     public string HideKey=>Repo!=""?Repo:Name;
-    public string StatusTooltip=>Takedown!=""?Takedown:Status;
+    public string StatusTooltip=>Takedown!=""?Takedown:KeepScore?"PortWatch retains this project's score in overall progress.":Status;
 }
 public sealed record CandidateRow(string Repo, string Source, string Substance, string Found, string Description);
 public sealed record ActivityRow(string Time, string Project, string Kind, string Detail);
@@ -54,6 +54,22 @@ public static class TrackerService
     public static string Now() => DateTimeOffset.UtcNow.ToString("o");
     private static double Clamp(double x) => double.IsFinite(x) ? Math.Clamp(x,0,1) : 0;
 
+    private static double StabilityFraction(JsonObject gta, out bool numeric)
+    {
+        numeric = gta["stability"]?.GetValueKind() == JsonValueKind.Number;
+        return numeric ? Clamp(Number(gta,"stability")) : Stability.GetValueOrDefault(Text(gta,"stability"));
+    }
+
+    private static string StabilityKey(JsonObject gta, double fraction, bool numeric)
+    {
+        if (!numeric) return Text(gta,"stability","unknown");
+        string key = "constant";
+        foreach (var (label, value) in Stability)
+            if (label != "unknown" && Math.Abs(value - fraction) <= Math.Abs(Stability[key] - fraction) + 1e-9)
+                key = label;
+        return key;
+    }
+
     private static bool HasNewMilestones(JsonNode? effort){var g=Object(effort,"gta");return new[]{"world","playable","story","render"}.Any(g.ContainsKey);}
     public static bool UseLegacyScoring(JsonObject tracker)=>!Array(tracker,"efforts").Any(HasNewMilestones)&&Array(tracker,"efforts").Any(e=>Object(e,"gta").ContainsKey("ingame"));
 
@@ -78,7 +94,7 @@ public static class TrackerService
         }
         else if(!legacy&&stage=="Playable")
         {
-            double quality=.35*Clamp(Number(gta,"story"))+.25*Clamp(Number(gta,"render"))+.2*Clamp(Number(gta,"fps")/30)+.2*Stability.GetValueOrDefault(Text(gta,"stability"));
+            double quality=.35*Clamp(Number(gta,"story"))+.25*Clamp(Number(gta,"render"))+.2*Clamp(Number(gta,"fps")/30)+.2*StabilityFraction(gta,out _);
             points=50+50*quality;if(quality>=1)stage="Complete";
         }
         if(!legacy&&effort is JsonObject e&&e["manualScore"] is JsonValue manual&&manual.TryGetValue<double>(out double value)&&double.IsFinite(value))points=Math.Clamp(value,0,100);
@@ -91,12 +107,14 @@ public static class TrackerService
     private static IReadOnlyList<QualityTrack> QualityTracks(JsonNode? effort,bool legacy)
     {
         if(legacy||Score(effort,false).Stage is not ("Playable" or "Complete"))return [];
-        var g=Object(effort,"gta");double story=Clamp(Number(g,"story")),render=Clamp(Number(g,"render")),fps=Math.Max(0,Number(g,"fps"));string stability=Text(g,"stability","unknown");
+        var g=Object(effort,"gta");double story=Clamp(Number(g,"story")),render=Clamp(Number(g,"render")),fps=Math.Max(0,Number(g,"fps"));
+        double stability=StabilityFraction(g,out bool numeric);
+        string stabilityKey=StabilityKey(g,stability,numeric);
         static string Step(double v,(double Value,string Label)[] steps)=>steps.Last(s=>v>=s.Value).Label;
         return [new("Story progress",Step(story,[(0,"Stuck in the opening"),(.1,"Prologue cleared"),(.25,"First missions"),(.4,"First act"),(.6,"Half the story"),(.85,"Main story to the credits"),(1,"100% completion")]),story*100),
                 new("Rendering",Step(render,[(0,"Black or broken"),(.25,"Shapes drawn, mostly unlit or black"),(.5,"Lit, but major effects missing"),(.75,"Close to the console, minor glitches"),(1,"Matches the console")]),render*100),
                 new("Performance",double.IsFinite(fps)&&fps>0?$"{fps:g} FPS":"Unknown",Clamp(fps/30)*100),
-                new("Stability",stability switch{"constant"=>"Crashes constantly","often"=>"Crashes often","sometimes"=>"Crashes sometimes","rarely"=>"Rarely crashes","stable"=>"Stable",_=>"Unknown"},Stability.GetValueOrDefault(stability)*100)];
+                new("Stability",stabilityKey switch{"constant"=>"Crashes constantly","often"=>"Crashes often","sometimes"=>"Crashes sometimes","rarely"=>"Rarely crashes","stable"=>"Stable",_=>"Unknown"},stability*100)];
     }
 
     public static (string Heading,string Clock,string Detail) ReleaseClock(JsonNode? exe, DateTimeOffset? now = null)
@@ -288,30 +306,38 @@ public static class TrackerService
         var tracker=Object(state,"tracker");var live=Object(state,"live");bool legacy=UseLegacyScoring(tracker);
         return Array(tracker,"efforts").OrderByDescending(x=>Score(x,legacy).Points).ThenByDescending(x=>Number(Object(x,"stats"),"stars")).Select((e,index)=>{
             string repo=Text(e,"repo");var score=Score(e,legacy);var record=Object(live,repo);var commit=Object(record,"commit");bool dead=IsDead(e,tracker),tracked=Text(e,"tier")=="tracked";
-            string detail=Text(e,"summary","No summary")+"  ·  "+Text(e,"verification","unverified");if(dead){var note=Text(Object(e,"nuked"),"note");if(note!="")detail+="  ·  "+note;}
+            var takedownMetadata=Object(e,"nuked");
+            bool keepScore=takedownMetadata["keepScore"] is JsonValue flag&&flag.TryGetValue<bool>(out bool retained)&&retained;
+            string detail=Text(e,"summary","No summary")+"  ·  "+Text(e,"verification","unverified");if(dead){var note=Text(takedownMetadata,"note");if(note!="")detail+="  ·  "+note;}
             var stats=Object(e,"stats");var notice=TakedownRecord(e,tracker);int liveStatus=(int)Number(record,"commit_status");bool missing=((dead||liveStatus!=200)&&Flag(stats,"missing"))||liveStatus is 404 or 451||(liveStatus==0&&Regex.IsMatch(Text(record,"error"),@"commit: [^;]*\b404\b"));
             string takedown=notice.Count>0?$"Confirmed DMCA notice · {Text(notice,"date","Date unknown")}":missing?"Not Responding, DMCA likely (unconfirmed; repository access may have changed for other reasons)":"";
             string status=notice.Count>0&&dead?"DMCA takedown":missing?"Not Responding":dead?"Dead":Text(record,"status",repo==""?"Private":"Not checked");
             string parent=string.Join(", ",Array(e,"basedOn").Select(id=>{string key=id?.ToString()??"";return Text(Array(tracker,"efforts").FirstOrDefault(item=>Text(item,"id")==key),"name",key);}).Where(x=>x!=""));
-            return new ProjectRow((index+1).ToString(),Text(e,"name",repo),$"{score.Points:g}%",score.Stage,Stamp(Text(commit,"updated",Text(stats,"pushedAt"))),status,Text(commit,"title","—"),repo,detail,score.Points,dead,Reached30(e,legacy),ReachedComplete(e,legacy),QualityTracks(e,legacy),parent,Text(e,"evidence"),takedown,notice.Count>0&&dead,tracked);
+            return new ProjectRow((index+1).ToString(),Text(e,"name",repo),$"{score.Points:g}%",score.Stage,Stamp(Text(commit,"updated",Text(stats,"pushedAt"))),status,Text(commit,"title","—"),repo,detail,score.Points,dead,Reached30(e,legacy),ReachedComplete(e,legacy),QualityTracks(e,legacy),parent,Text(e,"evidence"),takedown,notice.Count>0&&dead,tracked,keepScore);
         }).Where(row=>watchlist||row.Tracked).ToList();
     }
+
+    internal static IEnumerable<ProjectRow> OverallProjects(IEnumerable<ProjectRow> rows,bool legacy)
+        => legacy ? rows.Where(p=>p.Tracked&&!p.Dead&&p.Status!="Offline") : rows.Where(p=>!p.Dead||p.KeepScore);
+
     private static ActivityRow ToActivity(JsonNode? e)=>new(Stamp(Text(e,"time")),Text(e,"project"),Text(e,"kind"),Text(e,"detail"));
     public static IReadOnlyList<ActivityRow> Activities(JsonObject state)=>Array(state,"events").Select(ToActivity).ToList();
     public static IReadOnlyList<CandidateRow> Candidates(JsonObject state)=>Array(Object(state,"tracker"),"candidates").Concat(Array(state,"local_candidates")).Select(c=>new CandidateRow(Text(c,"repo"),Text(c,"source","PortWatch"),Text(c,"substance","—"),Stamp(Text(c,"foundAt")),Text(c,"description"))).ToList();
 
     public static string IntelligenceBrief(JsonObject state,int maxWords=75)
     {
-        var ranked=Projects(state,true).Where(p=>p.Tracked&&!p.Dead&&p.Status!="Offline").ToList();
+        var tracker=Object(state,"tracker");bool legacy=UseLegacyScoring(tracker);
+        var ranked=OverallProjects(Projects(state,true),legacy).ToList();
         if(ranked.Count==0)return "Waiting for the first fetch. This brief summarizes the current leaders, milestone status, recent repository activity, and reported blockers.";
         string Clean(string value)=>Regex.Replace(value.Trim(),@"\s+"," ");
         string JoinNames(IEnumerable<string> source){var names=source.Select(Clean).Distinct().ToArray();return names.Length switch{0=>"",1=>names[0],2=>names[0]+" and "+names[1],_=>string.Join(", ",names[..^1])+", and "+names[^1]};}
-        var lead=ranked[0];var publicLead=ranked.FirstOrDefault(p=>ValidRepo(p.Repo)&&p.Status is not ("Unavailable" or "Not Responding"));var sentences=new List<string>();
+        var lead=ranked[0];var publicLead=ranked.FirstOrDefault(p=>!p.Dead&&ValidRepo(p.Repo)&&p.Status is not ("Unavailable" or "Not Responding"));var sentences=new List<string>();
         string stage=lead.Stage=="30 FPS"?"30 FPS in-game":lead.Stage.ToLowerInvariant();
-        sentences.Add($"{Clean(lead.Name)} leads at {lead.ScoreText} ({stage}){(!ValidRepo(lead.Repo)?", with no public repository listed":"")}.");
+        string leadStatus=lead.KeepScore?", with progress retained by PortWatch":!ValidRepo(lead.Repo)?", with no public repository listed":"";
+        sentences.Add($"{Clean(lead.Name)} leads at {lead.ScoreText} ({stage}){leadStatus}.");
         if(publicLead is not null&&publicLead.Name!=lead.Name)sentences.Add($"{Clean(publicLead.Name)} leads public efforts at {publicLead.ScoreText}.");
         else if(ranked.Count>1)sentences.Add($"{Clean(ranked[1].Name)} follows at {ranked[1].ScoreText}.");
-        var tracker=Object(state,"tracker");bool legacy=UseLegacyScoring(tracker);var recentDead=Array(tracker,"efforts").Where(e=>IsDead(e,tracker)&&Text(e,"tier")=="tracked"&&(Score(e,legacy).Points>=(legacy?20:10)||Number(Object(e,"stats"),"stars")>=300)).Select(e=>(Effort:e,Marked:DeadTimestamp(e,tracker))).Where(x=>x.Marked.Date is DateTimeOffset date&&date>=DateTimeOffset.UtcNow.AddDays(-7)&&date<=DateTimeOffset.UtcNow.AddDays(1)).OrderByDescending(x=>Number(Object(x.Effort,"stats"),"stars")).ThenByDescending(x=>Score(x.Effort,legacy).Points).FirstOrDefault();
+        var recentDead=Array(tracker,"efforts").Where(e=>IsDead(e,tracker)&&Text(e,"tier")=="tracked"&&(Score(e,legacy).Points>=(legacy?20:10)||Number(Object(e,"stats"),"stars")>=300)).Select(e=>(Effort:e,Marked:DeadTimestamp(e,tracker))).Where(x=>x.Marked.Date is DateTimeOffset date&&date>=DateTimeOffset.UtcNow.AddDays(-7)&&date<=DateTimeOffset.UtcNow.AddDays(1)).OrderByDescending(x=>Number(Object(x.Effort,"stats"),"stars")).ThenByDescending(x=>Score(x.Effort,legacy).Points).FirstOrDefault();
         if(recentDead.Effort is not null){var notice=TakedownRecord(recentDead.Effort,tracker);sentences.Add($"PortWatch reports {Clean(Text(recentDead.Effort,"name"))} went offline {recentDead.Marked.Label}{(notice.Count>0?"; DMCA notice dated "+Text(notice,"date","unknown date"):"")}.");}
         var stable=ranked.Where(p=>p.Complete).ToList();var fast=ranked.Where(p=>p.Has30Fps).ToList();
         if(stable.Count>0)sentences.Add($"PortWatch marks {JoinNames(stable.Take(2).Select(p=>p.Name))} {(legacy?"stable":"complete")}.");
@@ -387,6 +413,27 @@ public static class TrackerService
         var fast=(JsonObject)playable.DeepClone();fast["gta"]!["fps"]=30;if(!Reached30(fast,false)||ReachedComplete(fast,false))throw new Exception("30 FPS gate failed");
         var complete=(JsonObject)fast.DeepClone();complete["gta"]!["story"]=1;complete["gta"]!["render"]=1;complete["gta"]!["stability"]="stable";if(Score(complete)!=(100,"Complete")||!ReachedComplete(complete,false))throw new Exception("Complete score failed");
         var manual=JsonNode.Parse("""{"manualScore":64.3,"gta":{"loads":1,"boots":1,"menu":1,"world":1,"playable":1}}""");if(Score(manual)!=(64.3,"Playable"))throw new Exception("Manual override failed");
+        var retainedProgress=JsonNode.Parse("""
+            {"tracker":{"efforts":[
+                {"id":"belobug","name":"Belobug","tier":"tracked","nuked":{"show":true,"keepScore":true},
+                 "gta":{"loads":1,"boots":1,"menu":1,"world":1,"playable":1,"story":0.8,"render":0.8,"fps":22,"stability":1}},
+                {"id":"cgbj","name":"CGBJ","tier":"tracked",
+                 "gta":{"loads":1,"boots":1,"menu":1,"world":1,"playable":1,"story":0.8,"render":0.7,"fps":25,"stability":0.85}},
+                {"id":"watch","name":"Watchlist","tier":"watchlist","manualScore":65},
+                {"id":"no-progress","name":"Removed","tier":"tracked","manualScore":100,"nuked":{"show":true}}
+            ]}}
+            """)!.AsObject();
+        var retainedRows=Projects(retainedProgress);
+        var overall=OverallProjects(retainedRows,false).ToList();
+        if(!overall.Select(row=>row.Name).SequenceEqual(new[]{"Belobug","CGBJ","Watchlist"})||
+           overall[0] is not { Score:91.3, Dead:true, KeepScore:true, CanHide:false, Stage:"Playable" }||
+           overall[0].Tracks?.Last() is not { Detail:"Stable", Percent:100 }||
+           overall[1].Score!=89.6||overall[1].Tracks?.Last() is not { Detail:"Rarely crashes", Percent:85 }||
+           !IntelligenceBrief(retainedProgress).StartsWith("Belobug leads at 91.3%"))
+            throw new Exception("Numeric stability or retained overall progress failed.");
+        var tieRating=JsonNode.Parse("""{"gta":{"loads":1,"boots":1,"menu":1,"world":1,"playable":1,"stability":0.4}}""");
+        if(QualityTracks(tieRating,false).Last() is not { Detail:"Crashes sometimes", Percent:40 })
+            throw new Exception("Numeric stability label failed.");
         var missing=JsonNode.Parse("""{"tracker":{"efforts":[{"id":"x","name":"X","tier":"tracked","repo":"owner/x","stats":{"missing":true,"missingStatus":404},"gta":{"loads":1,"world":0}},{"name":"Y","tier":"tracked","repo":"owner/y","stats":{"missing":true,"dmca":{"date":"2026-11-24"}},"gta":{"loads":1,"world":0}}]}}""")!.AsObject();
         var absent=Projects(missing).Single(x=>x.Name=="X");var taken=Projects(missing).Single(x=>x.Name=="Y");if(absent.Dead||absent.CanHide||!absent.Takedown.Contains("DMCA likely")||!taken.Dead||!taken.CanHide)throw new Exception("Takedown classification failed");
         var rootNotice=JsonNode.Parse("""

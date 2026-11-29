@@ -10,7 +10,7 @@ A small, unofficial Windows desktop dashboard for following PortWatch VI's publi
 - Compact Intelligence Brief synthesized locally from the tracker, milestone data, reported blockers, and recent GitHub activity (no external AI service or API key)
 - Fetch Now (F5) and adjustable 5–120 minute automatic refresh
 - Public GitHub commit, release, and README change monitoring
-- Confirmed dead projects retain their score-sorted leaderboard positions, are struck through, and are excluded from the active race and fetches. Unresponsive repos show suspected (unconfirmed) takedown status; only projects with documented DMCA notices can be hidden, and hidden takedowns can be restored from Settings.
+- Confirmed dead projects keep their struck-through leaderboard entries. When PortWatch retains a dead project's score, it still counts toward the headline and race. Unresponsive repos show an unconfirmed takedown status. Settings can restore projects hidden after a documented DMCA takedown.
 - Release timer in the header, sidebar navigation, and a responsive side-by-side leaderboard and selected-project inspector
 - New public project candidates and repository links
 - Milestone alerts for actual 30 FPS in playable gameplay or 100% completion under the new rubric; old cached datasets remain supported
