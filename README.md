@@ -1,5 +1,7 @@
 # Portwatch Desktop
 
+> **Deprecated as of December 8, 2026.** Portwatch Desktop is no longer maintained. Version 2.2.3 is the final release. The source, installer, and portable build remain available for reference.
+
 A small, unofficial Windows desktop dashboard for following PortWatch VI's public project tracker and live GitHub repository activity.
 
 ## Features
