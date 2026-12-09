@@ -47,3 +47,7 @@ The executable is in `bin/Release/net8.0-windows/win-x64/publish/`.
 ## Attribution
 
 The public tracker and published scoring methodology are provided by [PortWatch VI](https://portwatch-vi.xyz/) ([source](https://github.com/4lwayz/portwatch-vi)). This independent desktop app is not affiliated with its creator, Rockstar Games, or Microsoft.
+
+## License
+
+[MIT](LICENSE) for the code in this repository. The tracker data and scoring methodology belong to [PortWatch VI](https://portwatch-vi.xyz/) and are not covered by this license.
